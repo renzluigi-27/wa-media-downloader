@@ -10,6 +10,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // --- SCAN: find all media + docs ---
   if (msg.action === 'scanMedia') {
     const results = { docs: [], images: [], videos: [], audio: [] };
+    const audioMessageIds = new Set();
 
     document.querySelectorAll('[data-testid="document-thumb"]').forEach(btn => {
       const title = btn.getAttribute('title') || '';
@@ -31,11 +32,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     });
 
-    document.querySelectorAll('audio[src]').forEach(el => {
+    document.querySelectorAll('audio[src], audio source[src]').forEach(el => {
       if (el.src && (el.src.startsWith('blob:') || el.src.includes('whatsapp.net'))) {
+        const messageId = el.closest('[data-id]')?.getAttribute('data-id');
+        if (messageId) audioMessageIds.add(messageId);
         results.audio.push({ url: el.src, filename: `wa_audio_${results.audio.length + 1}.ogg` });
       }
     });
+
+    // WhatsApp renders voice notes as buttons and a waveform. A forwarded voice
+    // note may not have an <audio src> until playback starts, so remember its
+    // message ID and resolve the media URL only when the user downloads it.
+    document.querySelectorAll('[data-testid="msg-container"] [data-testid="forwarded-header"]')
+      .forEach(header => {
+        const message = header.closest('[data-id]');
+        const messageId = message?.getAttribute('data-id');
+        const playButton = message?.querySelector('button[aria-label="Play voice message"]');
+        if (!messageId || !playButton || audioMessageIds.has(messageId)) return;
+
+        audioMessageIds.add(messageId);
+        results.audio.push({
+          messageId,
+          filename: `wa_forwarded_voice_${results.audio.length + 1}.ogg`,
+          requiresResolution: true
+        });
+      });
 
     sendResponse({
       docs: results.docs,
@@ -43,6 +64,57 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       videos: results.videos,
       audio: results.audio
     });
+  }
+
+  if (msg.action === 'resolveForwardedAudio') {
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    (async () => {
+      const resolved = [];
+      for (const item of msg.items || []) {
+        const message = Array.from(document.querySelectorAll('[data-id]'))
+          .find(el => el.getAttribute('data-id') === item.messageId);
+        const playButton = message?.querySelector('button[aria-label="Play voice message"]');
+        if (!message || !playButton) {
+          resolved.push({ ...item, error: 'Voice message is no longer available in the chat.' });
+          continue;
+        }
+
+        const existingSources = new Set(
+          Array.from(document.querySelectorAll('audio[src], audio source[src]'))
+            .map(el => el.src)
+            .filter(Boolean)
+        );
+
+        // The play action makes WhatsApp fetch/decrypt the voice note. Pause as
+        // soon as its media URL appears so scanning does not play the whole note.
+        playButton.click();
+        let url = '';
+        for (let attempt = 0; attempt < 40; attempt++) {
+          await wait(250);
+          const source = Array.from(document.querySelectorAll('audio[src], audio source[src]'))
+            .find(el => el.src && !existingSources.has(el.src));
+          if (source) {
+            url = source.src;
+            const audio = source.matches('audio') ? source : source.closest('audio');
+            audio?.pause();
+            break;
+          }
+        }
+
+        if (url) {
+          resolved.push({ url, filename: item.filename });
+        } else {
+          message.querySelector('button[aria-label="Pause voice message"]')?.click();
+          document.querySelectorAll('audio').forEach(audio => {
+            if (!audio.paused) audio.pause();
+          });
+          resolved.push({ ...item, error: 'WhatsApp did not expose a downloadable audio URL.' });
+        }
+      }
+      sendResponse({ items: resolved });
+    })();
+    return true;
   }
 
   // --- DOWNLOAD DOCS: open preview → click Download → close → next ---

@@ -52,12 +52,16 @@ Use this if you want the latest version before it hits the stores, or if you wan
 5. Select the file types you want
 6. Click **Download Selected** — files are saved to your `Downloads/WA_Media/` folder
 
+Forwarded voice messages are prepared when downloading. WhatsApp may briefly start
+playback while the extension makes the audio available, then the extension pauses it.
+
 ---
 
 ## Features
 
 - 📄 Download PDFs, Word files, Excel sheets, and more
 - 🖼️ Images, videos, and audio messages
+- Forwarded voice messages in WhatsApp Web chats
 - 🎛️ Filter by file type and extension before downloading
 - 📁 All files saved to a dedicated `WA_Media/` folder
 - 🔒 100% private — no servers, no tracking, no data collection

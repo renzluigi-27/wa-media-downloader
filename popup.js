@@ -137,6 +137,7 @@ downloadBtn.addEventListener('click', () => {
   progressFill.style.width = '0%';
   doneEl.textContent = '0';
   doneCount = 0;
+  failedCount = 0;
 
   const allowedExt = getSelectedDocExts();
 
@@ -149,15 +150,52 @@ downloadBtn.addEventListener('click', () => {
 
   const mediaItems = [
     ...(selected.images ? scanned.images : []),
-    ...(selected.videos ? scanned.videos : []),
-    ...(selected.audio ? scanned.audio : [])
+    ...(selected.videos ? scanned.videos : [])
   ];
-  if (mediaItems.length > 0) {
-    chrome.runtime.sendMessage({ action: 'downloadMedia', media: mediaItems }, () => {});
-  }
 
-  const total = parseInt(countEl.textContent || '0');
-  statusEl.textContent = `Downloading ${total} file(s)...`;
+  const voiceItems = selected.audio
+    ? scanned.audio.filter(item => item.requiresResolution)
+    : [];
+  const readyAudioItems = selected.audio
+    ? scanned.audio.filter(item => !item.requiresResolution)
+    : [];
+  mediaItems.push(...readyAudioItems);
+
+  const startDownloads = (resolvedVoices = []) => {
+    const failedVoices = resolvedVoices.filter(item => item.error);
+    const downloadableVoices = resolvedVoices.filter(item => item.url);
+    const allMediaItems = [...mediaItems, ...downloadableVoices];
+
+    if (allMediaItems.length > 0) {
+      chrome.runtime.sendMessage({ action: 'downloadMedia', media: allMediaItems }, () => {});
+    }
+
+    // Count unresolved messages as completed attempts so progress can finish,
+    // while reporting them separately from successfully downloaded files.
+    failedVoices.forEach(() => {
+      recordProgress({ action: 'progress', failed: true });
+    });
+    statusEl.textContent = `Downloading ${countEl.textContent} file(s)...`;
+  };
+
+  if (voiceItems.length > 0) {
+    statusEl.textContent = `Preparing ${voiceItems.length} forwarded audio file(s)...`;
+    chrome.tabs.sendMessage(currentTab.id, {
+      action: 'resolveForwardedAudio',
+      items: voiceItems
+    }, response => {
+      if (chrome.runtime.lastError || !response) {
+        voiceItems.forEach(() => {
+          recordProgress({ action: 'progress', failed: true });
+        });
+        startDownloads();
+        return;
+      }
+      startDownloads(response.items || []);
+    });
+  } else {
+    startDownloads();
+  }
 });
 
 // --- Cancel ---
@@ -172,9 +210,11 @@ cancelBtn.addEventListener('click', async () => {
 
 // --- Progress ---
 let doneCount = 0;
-chrome.runtime.onMessage.addListener((msg) => {
+let failedCount = 0;
+function recordProgress(msg) {
   if (msg.action === 'docProgress' || msg.action === 'progress') {
     doneCount++;
+    if (msg.failed) failedCount++;
     doneEl.textContent = doneCount;
     const total = parseInt(countEl.textContent || '1');
     const pct = Math.round((doneCount / total) * 100);
@@ -188,9 +228,14 @@ chrome.runtime.onMessage.addListener((msg) => {
       if (msg.cancelled) {
         statusEl.textContent = `Stopped at ${doneCount} / ${total} file(s).`;
       } else {
-        statusEl.textContent = `✅ Done! ${doneCount} file(s) downloaded.`;
+        const downloaded = doneCount - failedCount;
+        statusEl.textContent = failedCount
+          ? `✅ Done! ${downloaded} file(s) downloaded; ${failedCount} audio file(s) could not be prepared.`
+          : `✅ Done! ${downloaded} file(s) downloaded.`;
       }
       downloadBtn.disabled = false;
     }
   }
-});
+}
+
+chrome.runtime.onMessage.addListener(recordProgress);
